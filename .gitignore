@@ -1,0 +1,16 @@
+# Python virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Full generated dataset (excluded so Streamlit Cloud uses data/sample_accidents.csv)
+data/accidents.csv
+
+# Build artifacts
+mapreduce/target/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+*.log

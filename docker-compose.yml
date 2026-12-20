@@ -1,0 +1,168 @@
+name: smart-city-bda
+
+x-hadoop-common-env: &hadoop-common-env
+  CORE_CONF_fs_defaultFS: hdfs://namenode:9000
+  CORE_CONF_hadoop_http_staticuser_user: root
+  HDFS_CONF_dfs_webhdfs_enabled: "true"
+  HDFS_CONF_dfs_permissions_enabled: "false"
+  HDFS_CONF_dfs_replication: "1"
+
+services:
+
+  # ------------------------------------------------------------------
+  # HDFS
+  # ------------------------------------------------------------------
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: smartcity-namenode
+    restart: unless-stopped
+    environment:
+      <<: *hadoop-common-env
+      CLUSTER_NAME: smartcity
+    ports:
+      - "9870:9870"   # NameNode Web UI
+      - "9000:9000"
+    volumes:
+      - namenode_data:/hadoop/dfs/name
+      - ./data:/data/data
+      - ./scripts:/data/scripts
+      - ./mapreduce:/data/mapreduce
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: smartcity-datanode
+    restart: unless-stopped
+    depends_on:
+      - namenode
+    environment:
+      <<: *hadoop-common-env
+      SERVICE_PRECONDITION: "namenode:9870"
+    ports:
+      - "9864:9864"   # DataNode Web UI
+    volumes:
+      - datanode_data:/hadoop/dfs/data
+
+  resourcemanager:
+    image: bde2020/hadoop-resourcemanager:2.0.0-hadoop3.2.1-java8
+    container_name: smartcity-resourcemanager
+    restart: unless-stopped
+    depends_on:
+      - namenode
+      - datanode
+    environment:
+      <<: *hadoop-common-env
+      SERVICE_PRECONDITION: "namenode:9000 namenode:9870 datanode:9864"
+    ports:
+      - "8088:8088"   # YARN ResourceManager Web UI
+
+  nodemanager:
+    image: bde2020/hadoop-nodemanager:2.0.0-hadoop3.2.1-java8
+    container_name: smartcity-nodemanager
+    restart: unless-stopped
+    depends_on:
+      - resourcemanager
+    environment:
+      <<: *hadoop-common-env
+      SERVICE_PRECONDITION: "namenode:9000 namenode:9870 datanode:9864 resourcemanager:8088"
+    ports:
+      - "8042:8042"   # NodeManager Web UI
+
+  # ------------------------------------------------------------------
+  # Hive (metastore backed by an internal Derby DB — fine for a college project)
+  # ------------------------------------------------------------------
+  hive-server:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: smartcity-hive-server
+    restart: unless-stopped
+    depends_on:
+      - namenode
+      - datanode
+      - hive-metastore
+    environment:
+      <<: *hadoop-common-env
+      HIVE_SITE_CONF_hive_metastore_uris: "thrift://hive-metastore:9083"
+      HIVE_SITE_CONF_hive_metastore_schema_verification: "false"
+      SERVICE_PRECONDITION: "hive-metastore:9083"
+    ports:
+      - "10000:10000"  # HiveServer2 (JDBC/beeline)
+      - "10002:10002"  # Hive Web UI
+    volumes:
+      - ./hive:/hive
+
+  hive-metastore:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: smartcity-hive-metastore
+    restart: unless-stopped
+    depends_on:
+      - namenode
+      - datanode
+      - hive-metastore-postgresql
+    environment:
+      <<: *hadoop-common-env
+      SERVICE_PRECONDITION: "namenode:9870 datanode:9864 hive-metastore-postgresql:5432"
+      HIVE_SITE_CONF_hive_metastore_schema_verification: "false"
+      HIVE_SITE_CONF_datanucleus_schema_autoCreateAll: "true"
+    command: /opt/hive/bin/hive --service metastore
+    ports:
+      - "9083:9083"
+
+  hive-metastore-postgresql:
+    image: bde2020/hive-metastore-postgresql:2.3.0
+    container_name: smartcity-hive-postgres
+    restart: unless-stopped
+    volumes:
+      - hive_metastore_data:/var/lib/postgresql/data
+
+  # ------------------------------------------------------------------
+  # Spark (standalone cluster: 1 master + 1 worker, sufficient for a
+  # single-node college demo)
+  # ------------------------------------------------------------------
+  spark-master:
+    image: bde2020/spark-master:3.1.1-hadoop3.2
+    container_name: smartcity-spark-master
+    restart: unless-stopped
+    depends_on:
+      - namenode
+    environment:
+      - INIT_DAEMON_STEP=setup_spark
+    ports:
+      - "8080:8080"   # Spark Master Web UI
+      - "7077:7077"
+    volumes:
+      - ./spark:/spark-jobs
+      - ./data:/data/data
+
+  spark-worker:
+    image: bde2020/spark-worker:3.1.1-hadoop3.2
+    container_name: smartcity-spark-worker
+    restart: unless-stopped
+    depends_on:
+      - spark-master
+    environment:
+      - "SPARK_MASTER=spark://spark-master:7077"
+    ports:
+      - "8081:8081"   # Spark Worker Web UI
+    volumes:
+      - ./spark:/spark-jobs
+      - ./data:/data/data
+
+  # ------------------------------------------------------------------
+  # Dashboard
+  # ------------------------------------------------------------------
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dashboard
+    container_name: smartcity-dashboard
+    restart: unless-stopped
+    ports:
+      - "8501:8501"   # Streamlit
+    volumes:
+      - ./data:/app/data
+      - ./results:/app/results
+      - ./mapreduce_output:/app/mapreduce_output
+
+volumes:
+  namenode_data:
+  datanode_data:
+  hive_metastore_data:
